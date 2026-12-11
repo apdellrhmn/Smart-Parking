@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+# Large files: share via Google Drive, not Git
+data/*
+!data/.gitkeep
+*.pt
+*.pth
+*.h5
+*.keras
+*.joblib
+runs/

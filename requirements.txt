@@ -1,0 +1,12 @@
+numpy
+opencv-python
+albumentations
+scikit-learn
+scikit-image
+matplotlib
+pandas
+torch
+torchvision
+ultralytics
+streamlit
+joblib
