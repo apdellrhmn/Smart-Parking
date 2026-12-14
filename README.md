@@ -1,44 +1,33 @@
-# Smart Parking Occupancy Detection
+# preprocessing/ (Member 3)
 
-A Computer Vision system that marks each parking space in an image as empty or occupied and counts the available spaces.
-Course: Computer Vision. See `PROBLEM_DEFINITION.md` for the full idea and `CONVENTIONS.md` for team rules and formats.
+Preprocessing and augmentation shared by all models.
 
-## Project structure
-```
-data/            datasets (not stored in Git)
-preprocessing/   preprocessing and augmentation, DataLoader
-demo/            Streamlit GUI
-slots/           slot annotation tool, slots.json, occupancy logic
-models/          classical/, classification/ (CNN + MobileNet), yolo/
-evaluation/      evaluate.py, results
-report/          report and slides
-main_pipeline.py
-```
+| file | what it does |
+|---|---|
+| `steps.py` | resize, blur, CLAHE, letterbox for YOLO, normalisation. Used by training and inference. |
+| `augmentation.py` | albumentations pipeline for the **train** split only. |
+| `dataset.py` | `ParkingCropDataset` and `make_dataloader(split)` for PyTorch. |
+| `show_steps.py` | saves before/after figures to `report/figures/`. |
+| `test_preprocessing.py` | quick checks (numpy and OpenCV only). |
 
-## Setup
+## Usage
+
 ```bash
-git clone <repo-url>
-cd smart-parking
-python -m venv .venv
-.venv\Scripts\activate        # Windows (Linux/Mac: source .venv/bin/activate)
-pip install -r requirements.txt
+python -m preprocessing.test_preprocessing     # checks
+python -m preprocessing.show_steps             # figures for the report
 ```
 
-## Quick test (mock model)
-```bash
-python main_pipeline.py --image path/to/parking.jpg --slots slots/slots_example.json --model yolo
+```python
+from preprocessing.steps import preprocess_crop, prepare_for_model, letterbox
+from preprocessing.dataset import make_dataloader
+
+crop = preprocess_crop(bgr_crop)           # uint8 BGR 224x224, used by the classical model
+tensor_input = prepare_for_model(bgr_crop) # float32 RGB 224x224, normalised, used by CNN / MobileNet
+train_loader = make_dataloader("train", batch_size=32)
 ```
 
-## Run the demo
-(to be added by Member 3: `streamlit run demo/app.py`)
+## Decisions to confirm with the team
 
-## Team
-| Member | Role |
-|--------|------|
-| 1 | Team Leader: Pipeline + Classical Baseline |
-| 2 | Data Collection + YOLO Format + Report |
-| 3 | Preprocessing & Augmentation + GUI |
-| 4 | Slot Annotation + Occupancy + Error Analysis |
-| 5 | CNN + MobileNetV2 |
-| 6 | YOLO + Speed Benchmark + Slides |
-| 7 | Evaluation + Cross-dataset + Results |
+- Crops are saved as JPG and read with OpenCV (BGR). The dataset converts to RGB.
+- Normalisation uses ImageNet mean and std for every classification model.
+- Augmentation is applied to `train` only.
