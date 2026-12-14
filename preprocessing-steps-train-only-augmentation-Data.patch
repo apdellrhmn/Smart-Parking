@@ -1,0 +1,430 @@
+From 8389270d2be189be4cc75d8d1976a78198b688bb Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 14 Dec 2026 01:50:32 +0200
+Subject: [PATCH] Add preprocessing steps, train-only augmentation, DataLoader,
+ before/after figures and checks
+
+---
+ preprocessing/README.md             |  33 +++++++++
+ preprocessing/augmentation.py       |  24 +++++++
+ preprocessing/dataset.py            |  67 ++++++++++++++++++
+ preprocessing/show_steps.py         | 104 ++++++++++++++++++++++++++++
+ preprocessing/steps.py              |  90 ++++++++++++++++++++++++
+ preprocessing/test_preprocessing.py |  52 ++++++++++++++
+ 6 files changed, 370 insertions(+)
+ create mode 100644 preprocessing/README.md
+ create mode 100644 preprocessing/augmentation.py
+ create mode 100644 preprocessing/dataset.py
+ create mode 100644 preprocessing/show_steps.py
+ create mode 100644 preprocessing/steps.py
+ create mode 100644 preprocessing/test_preprocessing.py
+
+diff --git a/preprocessing/README.md b/preprocessing/README.md
+new file mode 100644
+index 0000000..e777999
+--- /dev/null
++++ b/preprocessing/README.md
+@@ -0,0 +1,33 @@
++# preprocessing/ (Member 3)
++
++Preprocessing and augmentation shared by all models.
++
++| file | what it does |
++|---|---|
++| `steps.py` | resize, blur, CLAHE, letterbox for YOLO, normalisation. Used by training and inference. |
++| `augmentation.py` | albumentations pipeline for the **train** split only. |
++| `dataset.py` | `ParkingCropDataset` and `make_dataloader(split)` for PyTorch. |
++| `show_steps.py` | saves before/after figures to `report/figures/`. |
++| `test_preprocessing.py` | quick checks (numpy and OpenCV only). |
++
++## Usage
++
++```bash
++python -m preprocessing.test_preprocessing     # checks
++python -m preprocessing.show_steps             # figures for the report
++```
++
++```python
++from preprocessing.steps import preprocess_crop, prepare_for_model, letterbox
++from preprocessing.dataset import make_dataloader
++
++crop = preprocess_crop(bgr_crop)           # uint8 BGR 224x224, used by the classical model
++tensor_input = prepare_for_model(bgr_crop) # float32 RGB 224x224, normalised, used by CNN / MobileNet
++train_loader = make_dataloader("train", batch_size=32)
++```
++
++## Decisions to confirm with the team
++
++- Crops are saved as JPG and read with OpenCV (BGR). The dataset converts to RGB.
++- Normalisation uses ImageNet mean and std for every classification model.
++- Augmentation is applied to `train` only.
+diff --git a/preprocessing/augmentation.py b/preprocessing/augmentation.py
+new file mode 100644
+index 0000000..312408d
+--- /dev/null
++++ b/preprocessing/augmentation.py
+@@ -0,0 +1,24 @@
++"""Augmentation for the TRAIN split only (owner: Member 3).
++
++Augmentation makes the training pictures harder and more varied (lighting,
++shadows, small rotations, noise), so the model learns to ignore them instead of
++memorising the exact pictures. Val and test are never augmented: they must
++show what the real camera shows.
++
++Needs albumentations (already in requirements.txt).
++"""
++import cv2
++import albumentations as A
++
++
++def build_train_augmentation():
++    """Return an albumentations pipeline. Call it as aug(image=rgb_uint8)["image"]."""
++    return A.Compose([
++        A.RandomBrightnessContrast(p=0.7),      # sunny vs cloudy light
++        A.HorizontalFlip(p=0.5),                # a car is still a car when mirrored
++        A.Rotate(limit=5, border_mode=cv2.BORDER_REFLECT_101, p=0.3),  # small camera tilt
++        A.Perspective(scale=(0.02, 0.05), p=0.2),  # small viewpoint change
++        A.RandomShadow(p=0.3),                  # tree and building shadows
++        A.RandomFog(p=0.1),                     # haze / rain
++        A.GaussNoise(p=0.2),                    # sensor noise
++    ])
+diff --git a/preprocessing/dataset.py b/preprocessing/dataset.py
+new file mode 100644
+index 0000000..8b92f1d
+--- /dev/null
++++ b/preprocessing/dataset.py
+@@ -0,0 +1,67 @@
++"""PyTorch Dataset and DataLoader for the parking-space crops (owner: Member 3).
++
++Member 5 (CNN, MobileNetV2) uses make_dataloader() directly:
++
++    from preprocessing.dataset import make_dataloader
++    train_loader = make_dataloader("train", batch_size=32)
++    val_loader = make_dataloader("val", batch_size=32)
++
++Folder layout (CONVENTIONS.md):
++    data/classification/{train,val,test}/{empty,occupied}/*.jpg
++Label index: empty = 0, occupied = 1.
++"""
++import glob
++import os
++
++import cv2
++import torch
++from torch.utils.data import DataLoader, Dataset
++
++from preprocessing.steps import normalize, preprocess_crop
++from preprocessing.augmentation import build_train_augmentation
++
++CLASSES = ["empty", "occupied"]  # index = label
++
++
++class ParkingCropDataset(Dataset):
++    """One item = one parking-space crop: (tensor 3x224x224 float32, label int)."""
++
++    def __init__(self, root="data/classification", split="train", augment=None):
++        self.augment = augment
++        self.samples = []
++        for label, name in enumerate(CLASSES):
++            pattern = os.path.join(root, split, name, "*.jpg")
++            for path in sorted(glob.glob(pattern)):
++                self.samples.append((path, label))
++        if not self.samples:
++            raise FileNotFoundError(f"No images found for split '{split}' under {root}")
++
++    def __len__(self):
++        return len(self.samples)
++
++    def __getitem__(self, idx):
++        path, label = self.samples[idx]
++        bgr = cv2.imread(path)
++        if bgr is None:
++            raise FileNotFoundError(path)
++        rgb = cv2.cvtColor(preprocess_crop(bgr), cv2.COLOR_BGR2RGB)
++        if self.augment is not None:
++            rgb = self.augment(image=rgb)["image"]
++        tensor = torch.from_numpy(normalize(rgb)).permute(2, 0, 1).contiguous()
++        return tensor, label
++
++
++def make_dataloader(split, batch_size=32, root="data/classification", num_workers=0):
++    """DataLoader for one split. Augmentation and shuffling only for 'train'."""
++    is_train = split == "train"
++    dataset = ParkingCropDataset(
++        root=root,
++        split=split,
++        augment=build_train_augmentation() if is_train else None,
++    )
++    return DataLoader(
++        dataset,
++        batch_size=batch_size,
++        shuffle=is_train,
++        num_workers=num_workers,
++    )
+diff --git a/preprocessing/show_steps.py b/preprocessing/show_steps.py
+new file mode 100644
+index 0000000..f93cfd6
+--- /dev/null
++++ b/preprocessing/show_steps.py
+@@ -0,0 +1,104 @@
++"""Before/after figures for the report and the slides (owner: Member 3).
++
++Usage:
++    python -m preprocessing.show_steps --image path/to/crop.jpg
++    python -m preprocessing.show_steps            # picks the first crop it finds
++
++Writes into report/figures/:
++    preprocessing_steps.png       each step on one image, with its name
++    augmentation_examples.png     one train crop and 6 augmented versions
++    (needs albumentations for the second figure; skipped with a message if missing)
++"""
++import argparse
++import glob
++import os
++
++import cv2
++import matplotlib
++matplotlib.use("Agg")  # no window, we only save files
++import matplotlib.pyplot as plt
++
++from preprocessing.steps import (
++    apply_clahe, denoise, resize_square, preprocess_crop,
++)
++
++OUT_DIR = os.path.join("report", "figures")
++
++
++def find_sample():
++    """First crop in data/classification/train, if the data is present."""
++    hits = sorted(glob.glob(os.path.join("data", "classification", "train", "*", "*.jpg")))
++    if not hits:
++        raise FileNotFoundError("No crop found. Pass --image or build the data first.")
++    return hits[0]
++
++
++def save_steps_figure(bgr, path):
++    """Show: original, resized, +blur, +CLAHE (final). Also print what changed."""
++    steps = [
++        ("1. Original", bgr),
++        ("2. Resize 224x224", resize_square(bgr)),
++        ("3. + Gaussian blur", denoise(resize_square(bgr))),
++        ("4. + CLAHE (final)", preprocess_crop(bgr)),
++    ]
++    fig, axes = plt.subplots(1, len(steps), figsize=(4 * len(steps), 4.4))
++    for ax, (title, img) in zip(axes, steps):
++        ax.imshow(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
++        ax.set_title(title, fontsize=11)
++        ax.set_xticks([])
++        ax.set_yticks([])
++    fig.tight_layout()
++    fig.savefig(path, dpi=120)
++    plt.close(fig)
++
++
++def save_augmentation_figure(bgr, path, n=6, seed=0):
++    """One crop and n augmented versions of it (fixed seed so it can be reproduced)."""
++    try:
++        from preprocessing.augmentation import build_train_augmentation
++    except ImportError as err:
++        print(f"Skipping augmentation figure: {err}")
++        return
++    import random
++    import numpy as np
++
++    random.seed(seed)
++    np.random.seed(seed)
++    base = preprocess_crop(bgr)
++    rgb = cv2.cvtColor(base, cv2.COLOR_BGR2RGB)
++    aug = build_train_augmentation()
++    images = [("Original", rgb)] + [(f"Augmented {i + 1}", aug(image=rgb)["image"]) for i in range(n)]
++    cols = n + 1
++    fig, axes = plt.subplots(1, cols, figsize=(3 * cols, 3.4))
++    for ax, (title, img) in zip(axes, images):
++        ax.imshow(img)
++        ax.set_title(title, fontsize=10)
++        ax.set_xticks([])
++        ax.set_yticks([])
++    fig.tight_layout()
++    fig.savefig(path, dpi=120)
++    plt.close(fig)
++
++
++def main():
++    parser = argparse.ArgumentParser(description="Save before/after preprocessing figures")
++    parser.add_argument("--image", help="a parking-space crop (jpg)")
++    args = parser.parse_args()
++
++    image_path = args.image or find_sample()
++    bgr = cv2.imread(image_path)
++    if bgr is None:
++        raise FileNotFoundError(image_path)
++
++    os.makedirs(OUT_DIR, exist_ok=True)
++    steps_path = os.path.join(OUT_DIR, "preprocessing_steps.png")
++    aug_path = os.path.join(OUT_DIR, "augmentation_examples.png")
++    save_steps_figure(bgr, steps_path)
++    save_augmentation_figure(bgr, aug_path)
++    print(f"Saved {steps_path}")
++    if os.path.exists(aug_path):
++        print(f"Saved {aug_path}")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/preprocessing/steps.py b/preprocessing/steps.py
+new file mode 100644
+index 0000000..bc75d21
+--- /dev/null
++++ b/preprocessing/steps.py
+@@ -0,0 +1,90 @@
++"""Preprocessing steps shared by every model (owner: Member 3).
++
++All functions take OpenCV images: BGR, uint8, exactly as cv2.imread returns them.
++Training (preprocessing/dataset.py) and inference (predict_*.py, process_frame)
++must call the same functions, otherwise the models see different pictures.
++
++Sizes come from CONVENTIONS.md: classification 224x224, YOLO 640.
++"""
++import cv2
++import numpy as np
++
++CLS_SIZE = 224   # classification input size (CONVENTIONS.md)
++YOLO_SIZE = 640  # YOLO input size (CONVENTIONS.md)
++
++# ImageNet statistics. MobileNetV2 was pretrained with them, so we use them for
++# every classification model to keep one convention for the whole team.
++IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
++IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
++
++
++def resize_square(bgr, size=CLS_SIZE):
++    """Resize to size x size. INTER_AREA is the best choice when shrinking."""
++    return cv2.resize(bgr, (size, size), interpolation=cv2.INTER_AREA)
++
++
++def denoise(bgr, kernel=3):
++    """Gaussian blur against sensor noise. A 3x3 kernel keeps the car edges sharp."""
++    return cv2.GaussianBlur(bgr, (kernel, kernel), 0)
++
++
++def apply_clahe(bgr, clip_limit=2.0, tile=(8, 8)):
++    """Local contrast equalisation on the lightness channel only.
++
++    We work in LAB and touch only L, so the colours stay the same. This helps
++    cloudy and dim parking images where empty and occupied spaces look alike.
++    """
++    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
++    clahe = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=tile)
++    lab[:, :, 0] = clahe.apply(lab[:, :, 0])
++    return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
++
++
++def preprocess_crop(bgr, size=CLS_SIZE, use_blur=True, use_clahe=True):
++    """Full preprocessing for one parking-space crop. Returns uint8 BGR size x size.
++
++    Order: resize (cheap, and blur/CLAHE then work on the final resolution),
++    then blur for noise, then CLAHE for contrast.
++    """
++    out = resize_square(bgr, size)
++    if use_blur:
++        out = denoise(out)
++    if use_clahe:
++        out = apply_clahe(out)
++    return out
++
++
++def letterbox(bgr, size=YOLO_SIZE, color=(114, 114, 114)):
++    """Resize keeping the aspect ratio and pad the rest (YOLO input).
++
++    Returns (canvas, scale, (pad_left, pad_top)). With scale and the padding,
++    a box found on the canvas can be mapped back to the original frame:
++        x_orig = (x_canvas - pad_left) / scale
++        y_orig = (y_canvas - pad_top) / scale
++    """
++    h, w = bgr.shape[:2]
++    scale = size / max(h, w)
++    new_w, new_h = round(w * scale), round(h * scale)
++    interp = cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR
++    resized = cv2.resize(bgr, (new_w, new_h), interpolation=interp)
++    canvas = np.full((size, size, 3), color, dtype=np.uint8)
++    pad_left = (size - new_w) // 2
++    pad_top = (size - new_h) // 2
++    canvas[pad_top:pad_top + new_h, pad_left:pad_left + new_w] = resized
++    return canvas, scale, (pad_left, pad_top)
++
++
++def normalize(rgb_uint8):
++    """uint8 RGB HxWx3 -> float32 HxWx3 in [0, 1], ImageNet mean/std applied."""
++    x = rgb_uint8.astype(np.float32) / 255.0
++    return (x - IMAGENET_MEAN) / IMAGENET_STD
++
++
++def prepare_for_model(bgr_crop):
++    """What the models receive at inference time: normalised float32 RGB 224x224.
++
++    predict_classical.py does not need this (it uses the uint8 image), but
++    predict_cnn.py and predict_mobilenet should call it.
++    """
++    bgr = preprocess_crop(bgr_crop, CLS_SIZE)
++    return normalize(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+diff --git a/preprocessing/test_preprocessing.py b/preprocessing/test_preprocessing.py
+new file mode 100644
+index 0000000..02b7f3b
+--- /dev/null
++++ b/preprocessing/test_preprocessing.py
+@@ -0,0 +1,52 @@
++"""Quick checks for the preprocessing steps. Run: python -m preprocessing.test_preprocessing
++
++Only uses numpy and OpenCV, so it runs without torch or albumentations.
++"""
++import numpy as np
++
++from preprocessing.steps import (
++    CLS_SIZE, YOLO_SIZE, letterbox, normalize, preprocess_crop, prepare_for_model,
++)
++
++
++def synthetic_crop(h=90, w=60, seed=0):
++    """A random BGR image that stands in for a parking-space crop."""
++    rng = np.random.default_rng(seed)
++    return rng.integers(0, 256, size=(h, w, 3), dtype=np.uint8)
++
++
++def test_crop_shape_and_dtype():
++    out = preprocess_crop(synthetic_crop())
++    assert out.shape == (CLS_SIZE, CLS_SIZE, 3), out.shape
++    assert out.dtype == np.uint8
++
++
++def test_letterbox_maps_back_to_original():
++    frame = synthetic_crop(h=720, w=1280)
++    canvas, scale, (pad_left, pad_top) = letterbox(frame, YOLO_SIZE)
++    assert canvas.shape == (YOLO_SIZE, YOLO_SIZE, 3)
++    # a point at the centre of the original frame must land at the centre of the canvas
++    cx_canvas = pad_left + 1280 * scale / 2
++    cy_canvas = pad_top + 720 * scale / 2
++    assert abs(cx_canvas - YOLO_SIZE / 2) < 1.5
++    assert abs(cy_canvas - YOLO_SIZE / 2) < 1.5
++
++
++def test_normalize_range():
++    x = normalize(np.full((4, 4, 3), 255, dtype=np.uint8))
++    assert x.dtype == np.float32
++    assert np.all(x > 1.0) and np.all(x < 3.0)  # (1 - mean) / std is about 2 for each channel
++
++
++def test_prepare_for_model_shape():
++    x = prepare_for_model(synthetic_crop())
++    assert x.shape == (CLS_SIZE, CLS_SIZE, 3)
++    assert x.dtype == np.float32
++
++
++if __name__ == "__main__":
++    for name, fn in list(globals().items()):
++        if name.startswith("test_") and callable(fn):
++            fn()
++            print("ok", name)
++    print("all preprocessing checks passed")
+-- 
+2.43.0
+
