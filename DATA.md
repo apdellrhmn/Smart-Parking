@@ -146,9 +146,11 @@ the slots by IoU.
 
 A random split would leak: frames of the same day are five minutes apart, so
 the same car, the same shadows and the same weather appear in train and in
-test, and the accuracy we measure would be fake. The same happens if the same
-parking lot is in train and test, because the camera never moves and the model
-can learn the background.
+test, and the accuracy we measure would be fake. Splitting by day prevents
+this. The three parking lots (and their fixed cameras) do appear in all three
+splits, so the PKLot test set measures performance on **known lots on new
+days**. Generalisation to a new lot and camera is measured separately with
+CNRPark+EXT.
 
 So the unit of the split is **one day of one parking lot in one weather
 condition**, and all the frames of a day go to the same split. Per group (lot,

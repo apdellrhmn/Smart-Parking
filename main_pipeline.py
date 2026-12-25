@@ -9,6 +9,8 @@ import json
 import cv2
 import numpy as np
 
+from slots.occupancy_logic import crop_slot
+
 GREEN, RED = (0, 200, 0), (0, 0, 220)
 
 
@@ -32,8 +34,7 @@ def process_frame(frame, slots, model_name="yolo"):
     states = {}
     for slot in slots:
         pts = np.array(slot["polygon"], dtype=np.int32)
-        x, y, w, h = cv2.boundingRect(pts)
-        crop = frame[y:y + h, x:x + w]
+        crop = crop_slot(frame, slot)
         # TODO: replace with real model selected by model_name
         states[slot["id"]] = predict_slot_mock(crop, slot["id"])
         color = RED if states[slot["id"]] == "occupied" else GREEN

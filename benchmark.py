@@ -39,16 +39,7 @@ IOU_THRESHOLD = 0.3  # team plan: a car occupies a slot if IoU > 0.3
 WARMUP_CALLS = 3
 OUT_CSV = os.path.join("report", "benchmark_results.csv")
 
-# Use the team's shared functions when they are in the repo (Member 4's slots code),
-# so the benchmark measures the same logic as the final system.
-try:
-    from slots.occupancy_logic import iou as TEAM_IOU
-except ImportError:
-    TEAM_IOU = None
-try:
-    from slots.occupancy_logic import crop_slot as TEAM_CROP
-except ImportError:
-    TEAM_CROP = None
+from slots.occupancy_logic import crop_slot, detect_in_slot_area, iou, slot_box
 
 try:
     import torch as _torch
@@ -63,49 +54,6 @@ def load_slots(path):
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
     return data["slots"], data.get("image_size")
-
-
-def slot_rect(slot):
-    """Axis-aligned rectangle (x1, y1, x2, y2) around a slot polygon."""
-    pts = np.array(slot["polygon"], dtype=np.int32)
-    x, y, w, h = cv2.boundingRect(pts)
-    return x, y, x + w, y + h
-
-
-def crop_perspective(frame, slot, size=224):
-    """Fallback crop: perspective-warp a (possibly tilted) slot to a size x size square.
-
-    Points are clockwise from the top-left corner (CONVENTIONS.md).
-    Used only if the team's own crop function (slots/occupancy_logic.py) is missing.
-    """
-    src = np.array(slot["polygon"], dtype=np.float32)
-    dst = np.array([[0, 0], [size - 1, 0], [size - 1, size - 1], [0, size - 1]], dtype=np.float32)
-    matrix = cv2.getPerspectiveTransform(src, dst)
-    return cv2.warpPerspective(frame, matrix, (size, size))
-
-
-def crop_slots(frame, slots):
-    """Crop every slot: uses the team's crop function when it exists, else the fallback."""
-    if TEAM_CROP is not None:
-        return [TEAM_CROP(frame, slot) for slot in slots]
-    return [crop_perspective(frame, slot) for slot in slots]
-
-
-def iou(a, b):
-    """Intersection over union of two boxes (x1, y1, x2, y2).
-
-    Uses the team's version from slots/occupancy_logic.py when it exists,
-    so the benchmark and the final system use the same rule.
-    """
-    if TEAM_IOU is not None:
-        return TEAM_IOU(a, b)
-    ix1, iy1 = max(a[0], b[0]), max(a[1], b[1])
-    ix2, iy2 = min(a[2], b[2]), min(a[3], b[3])
-    inter = max(0, ix2 - ix1) * max(0, iy2 - iy1)
-    area_a = (a[2] - a[0]) * (a[3] - a[1])
-    area_b = (b[2] - b[0]) * (b[3] - b[1])
-    union = area_a + area_b - inter
-    return inter / union if union > 0 else 0.0
 
 
 def sync_device():
@@ -128,7 +76,7 @@ def classification_adapter(module_name, model_dir, weight_patterns):
     predict = module.predict
 
     def run(frame, slots):
-        crops = crop_slots(frame, slots)
+        crops = [crop_slot(frame, slot) for slot in slots]
         return {slot["id"]: predict(crop) for slot, crop in zip(slots, crops)}
 
     return run, model_files(model_dir, weight_patterns)
@@ -139,10 +87,10 @@ def yolo_adapter(model_dir):
     detect = importlib.import_module("models.yolo.detect").detect
 
     def run(frame, slots):
-        boxes = detect(frame)  # [(x1, y1, x2, y2, conf), ...]
+        boxes = detect_in_slot_area(detect, frame, slots)
         states = {}
         for slot in slots:
-            rect = slot_rect(slot)
+            rect = slot_box(slot)
             occupied = any(iou(rect, box[:4]) > IOU_THRESHOLD for box in boxes)
             states[slot["id"]] = "occupied" if occupied else "empty"
         return states

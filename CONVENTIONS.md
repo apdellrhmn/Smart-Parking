@@ -50,8 +50,11 @@ process_frame(frame, slots, model_name) -> (annotated_frame, result)
 ```
 
 ## Each model exposes one function
-- Classification models (`predict_classical.py`, `predict_cnn.py`): `predict(crop_bgr) -> "empty" | "occupied"`
+- Classification models (`predict_classical.py`, `predict_cnn.py`, `predict_mobilenet.py`): `predict(crop_bgr) -> "empty" | "occupied"`
 - YOLO (`detect.py`): `detect(frame_bgr) -> list of (x1, y1, x2, y2, confidence)`
+
+## Cropping
+- Always use `slots/occupancy_logic.py`: `crop_slot` for classification, `detect_in_slot_area` for YOLO.
 
 ## Git rules
 - One branch per member: `member1-pipeline`, `member2-data`, ...

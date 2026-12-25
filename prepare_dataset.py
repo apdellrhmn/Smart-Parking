@@ -45,12 +45,12 @@ from collections import defaultdict
 import cv2
 import numpy as np
 
+from slots.occupancy_logic import CROP_SIZE, crop_box, crop_to_area
+
 RAW = os.path.join("data", "raw")
 OUT = "data"
-CROP_SIZE = 224          # CONVENTIONS.md: classification input is 224x224 RGB
 CROP_EVERY = 6           # one crop frame every 6 frames of the day
 MAX_CROP_FRAMES = 5      # ... but at most 5 frames per day
-PAD = 0.04               # small margin around a parking space
 SPLIT_SEED = 42
 OWN_SAMPLES = 6
 
@@ -74,22 +74,6 @@ def read_spaces(xml_path):
         spaces.append((int(space.get("id")), space.get("occupied") == "1",
                        (min(xs), min(ys), max(xs), max(ys))))
     return spaces
-
-
-def crop_slot(image, box, size=CROP_SIZE):
-    """Cut one parking space out of the frame and resize it to size x size."""
-    h, w = image.shape[:2]
-    x1, y1, x2, y2 = box
-    pad_x = int((x2 - x1) * PAD)
-    pad_y = int((y2 - y1) * PAD)
-    x1 = max(0, x1 - pad_x)
-    y1 = max(0, y1 - pad_y)
-    x2 = min(w, x2 + pad_x)
-    y2 = min(h, y2 + pad_y)
-    crop = image[y1:y2, x1:x2]
-    if crop.size == 0:
-        return None
-    return cv2.resize(crop, (size, size), interpolation=cv2.INTER_AREA)
 
 
 def yolo_box(box, width, height):
@@ -149,28 +133,6 @@ def make_dirs():
     os.makedirs(os.path.join(OUT, "analysis"), exist_ok=True)
 
 
-def crop_to_slots(image, spaces, margin=15):
-    """Cut the frame down to the annotated parking area.
-
-    PKLot only labels one part of the picture: in the rest of the image there
-    are cars that are not annotated, and the model would learn them as
-    background. So we keep only the area around the labelled spaces.
-    The box is rounded outward to a multiple of 16 pixels, the smallest step
-    the CNN inside YOLO uses.
-    Returns the cropped image and the offset of the crop inside the frame.
-    """
-    height, width = image.shape[:2]
-    x1 = min(box[0] for _, _, box in spaces) - margin
-    y1 = min(box[1] for _, _, box in spaces) - margin
-    x2 = max(box[2] for _, _, box in spaces) + margin
-    y2 = max(box[3] for _, _, box in spaces) + margin
-    x1 = max(0, (x1 // 16) * 16)
-    y1 = max(0, (y1 // 16) * 16)
-    x2 = min(width, -(-x2 // 16) * 16)
-    y2 = min(height, -(-y2 // 16) * 16)
-    return image[y1:y2, x1:x2], (x1, y1)
-
-
 def build_detection(pklot_dir, assignment, stats):
     """Copy the frames into data/detection and write one YOLO txt per frame."""
     rows = []
@@ -188,7 +150,7 @@ def build_detection(pklot_dir, assignment, stats):
             spaces = read_spaces(xml_path)
             if not spaces:
                 continue
-            image, (dx, dy) = crop_to_slots(image, spaces)
+            image, (dx, dy) = crop_to_area(image, [box for _, _, box in spaces])
             height, width = image.shape[:2]
             name = frame_stem(lot, weather, day, frame)
             lines = []
@@ -230,7 +192,7 @@ def build_classification(pklot_dir, assignment):
                 continue
             stem = frame_stem(lot, weather, day, frame)
             for slot_id, occupied, box in read_spaces(xml_path):
-                crop = crop_slot(image, box)
+                crop = crop_box(image, box)
                 if crop is None:
                     continue
                 label = "occupied" if occupied else "empty"
