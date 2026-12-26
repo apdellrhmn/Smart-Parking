@@ -1,0 +1,5 @@
+camera,frames,total,review,answered,correct,false_vacant,false_occupied,coverage,accuracy_answered,correct_over_total
+pucpr,90,9000,81,8919,8908,5,6,0.991,0.998767,0.989778
+ufpr04,87,2436,18,2418,2411,0,7,0.992611,0.997105,0.989737
+ufpr05,90,3600,70,3530,3380,5,145,0.980556,0.957507,0.938889
+all,267,15036,169,14867,14699,10,158,0.98876,0.9887,0.977587
