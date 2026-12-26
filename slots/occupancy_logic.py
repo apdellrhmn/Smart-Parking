@@ -37,6 +37,15 @@ def crop_box(image, box, size=CROP_SIZE):
 
 def crop_slot(frame, slot):
     """The crop of one parking space, as the classification models expect it."""
+    if slot.get("extension"):
+        # Perspective-correct the interior, keeping neighbouring cars out of
+        # slanted spaces. The original PKLot training pipeline stays unchanged.
+        points = np.float32(slot["polygon"])
+        target = np.float32([[0, 0], [63, 0], [63, 63], [0, 63]])
+        transform = cv2.getPerspectiveTransform(points, target)
+        square = cv2.warpPerspective(frame, transform, (64, 64),
+                                     borderMode=cv2.BORDER_REPLICATE)
+        return cv2.resize(square, (CROP_SIZE, CROP_SIZE), interpolation=cv2.INTER_AREA)
     crop = crop_box(frame, slot_box(slot))
     if crop is None:
         raise ValueError("slot %s is outside the image" % slot["id"])
